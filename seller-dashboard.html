@@ -109,12 +109,17 @@ const startMembershipBtn = document.getElementById('startMembershipBtn');
 if (startMembershipBtn) {
   startMembershipBtn.hidden = true;
 }
-  if (!data) {
+if (!data) {
     membershipStatusEl.textContent = 'Membership status: Not started';
     membershipTrialEndEl.textContent = '';
     membershipCancellationEl.textContent = '';
+
+    if (startMembershipBtn) {
+        startMembershipBtn.hidden = false;
+    }
+
     return;
-  }
+}
 if (startMembershipBtn) {
   startMembershipBtn.hidden =
     data.trial_used === true ||
