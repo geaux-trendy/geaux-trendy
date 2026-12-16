@@ -127,7 +127,10 @@ footer {
 
 @media(max-width: 600px) {
   .cart-item { flex-direction: column; }
-  .cart-item img { width: 100%; height: 200px; }
+  .cart-item img {
+    width: 100%;
+    height: 200px;
+  }
 }
 </style>
 </head>
@@ -135,8 +138,12 @@ footer {
 <body>
 
 <header>
-  <a class="brand" href="index.html">⚜ Geaux Trendy</a>
-  <a href="index.html#all-products">Continue Shopping</a>
+  <a class="brand" href="index.html">
+    ⚜ Geaux Trendy
+  </a>
+  <a href="index.html#all-products">
+    Continue Shopping
+  </a>
 </header>
 
 <main>
@@ -152,13 +159,17 @@ footer {
     <p id="itemCount">0 items</p>
     <p class="total" id="cartTotal">$0.00</p>
 
-    <button id="checkoutBtn" disabled onclick="startCheckout()">
-  Secure Checkout
-</button>
+    <button
+      id="checkoutBtn"
+      disabled
+      onclick="startCheckout()"
+    >
+      Secure Checkout
+    </button>
 
-    <p class="notice">
-      Secure checkout and seller payments are being prepared.
-      No purchases can be completed yet.
+    <p class="notice" id="checkoutNotice" role="status">
+      Checkout is currently in test mode.
+      No real payments will be collected.
     </p>
   </div>
 </main>
@@ -170,10 +181,23 @@ footer {
 
 <script>
 const CART_KEY = 'geauxTrendyCart';
+
+const CHECKOUT_REQUEST_KEY =
+  'geauxTrendyCheckoutRequestV1';
+
 const SUPABASE_URL =
   'https://ylzfeviaqwzdazgpbiry.supabase.co';
+
 const SUPABASE_KEY =
   'sb_publishable_SXuCf569a5ipMKPgsRudrA_xEoz-CjE';
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+let checkoutInProgress = false;
+let cartReady = false;
+let renderedFingerprint = null;
+let renderVersion = 0;
 
 const money = cents =>
   (cents / 100).toLocaleString('en-US', {
@@ -181,23 +205,121 @@ const money = cents =>
     currency: 'USD'
   });
 
+function showNotice(message) {
+  document.getElementById(
+    'checkoutNotice'
+  ).textContent = message;
+}
+
 function getCart() {
   try {
-    const data = JSON.parse(localStorage.getItem(CART_KEY));
+    const data = JSON.parse(
+      localStorage.getItem(CART_KEY)
+    );
+
     return Array.isArray(data) ? data : [];
   } catch {
     return [];
   }
 }
 
+function getSavedCheckout() {
+  const raw = localStorage.getItem(
+    CHECKOUT_REQUEST_KEY
+  );
+
+  if (raw === null) return null;
+
+  const saved = JSON.parse(raw);
+
+  if (
+    !saved ||
+    typeof saved.request_id !== 'string' ||
+    !UUID_PATTERN.test(saved.request_id) ||
+    typeof saved.fingerprint !== 'string'
+  ) {
+    throw new Error(
+      'Existing checkout requires confirmation.'
+    );
+  }
+
+  return saved;
+}
+
+function hasSavedCheckout() {
+  return localStorage.getItem(
+    CHECKOUT_REQUEST_KEY
+  ) !== null;
+}
+
 function saveCart(cart) {
-  localStorage.setItem(CART_KEY, JSON.stringify(cart));
+  if (
+    checkoutInProgress ||
+    hasSavedCheckout()
+  ) {
+    throw new Error(
+      'Your existing checkout must be resolved first.'
+    );
+  }
+
+  localStorage.setItem(
+    CART_KEY,
+    JSON.stringify(cart)
+  );
+}
+
+function normalizeCart(cart) {
+  if (
+    !Array.isArray(cart) ||
+    cart.length > 50
+  ) {
+    throw new Error('Invalid shopping cart.');
+  }
+
+  const quantities = new Map();
+
+  for (const item of cart) {
+    const id = String(
+      item?.id || ''
+    ).toLowerCase();
+
+    const quantity = Number(item?.quantity);
+
+    if (
+      !UUID_PATTERN.test(id) ||
+      !Number.isInteger(quantity) ||
+      quantity < 1 ||
+      quantity > 99
+    ) {
+      throw new Error('Invalid cart item.');
+    }
+
+    const combined =
+      (quantities.get(id) || 0) + quantity;
+
+    if (combined > 99) {
+      throw new Error('Quantity exceeds limit.');
+    }
+
+    quantities.set(id, combined);
+  }
+
+  return [...quantities.entries()]
+    .map(([id, quantity]) => ({
+      id,
+      quantity
+    }))
+    .sort((a, b) =>
+      a.id.localeCompare(b.id)
+    );
 }
 
 async function fetchProducts(ids) {
   if (!ids.length) return [];
 
-  const filter = ids.map(id => '"' + id + '"').join(',');
+  const filter = ids
+    .map(id => '"' + id + '"')
+    .join(',');
 
   const url = SUPABASE_URL +
     '/rest/v1/products?select=id,name,price_cents,' +
@@ -206,50 +328,87 @@ async function fetchProducts(ids) {
     '&is_active=eq.true';
 
   const response = await fetch(url, {
-    headers: { apikey: SUPABASE_KEY }
+    headers: {
+      apikey: SUPABASE_KEY
+    },
+    cache: 'no-store'
   });
 
   if (!response.ok) {
-    throw new Error('Unable to load product information.');
+    throw new Error(
+      'Unable to load product information.'
+    );
   }
 
   return response.json();
 }
 
 async function renderCart() {
-  const container = document.getElementById('cartItems');
-  const totalEl = document.getElementById('cartTotal');
-  const countEl = document.getElementById('itemCount');
+  const version = ++renderVersion;
+
+  const container =
+    document.getElementById('cartItems');
+
+  const totalEl =
+    document.getElementById('cartTotal');
+
+  const countEl =
+    document.getElementById('itemCount');
+
+  const button =
+    document.getElementById('checkoutBtn');
+
+  cartReady = false;
+  renderedFingerprint = null;
+  button.disabled = true;
 
   container.replaceChildren();
 
-  const cart = getCart();
-
-  if (!cart.length) {
-    container.textContent =
-      'Your cart is empty. Explore our handmade collections!';
-    totalEl.textContent = money(0);
-    countEl.textContent = '0 items';
-    return;
-  }
-
-  container.textContent = 'Loading your cart...';
+  totalEl.textContent = money(0);
+  countEl.textContent = '0 items';
 
   try {
-    const products = await fetchProducts(cart.map(x => x.id));
-    const byId = new Map(products.map(p => [p.id, p]));
+    const cart = normalizeCart(getCart());
+    const saved = getSavedCheckout();
+
+    const locked =
+      checkoutInProgress || Boolean(saved);
+
+    if (!cart.length) {
+      container.textContent =
+        'Your cart is empty. Explore our handmade collections!';
+
+      if (saved) {
+        showNotice(
+          'An existing checkout requires confirmation.'
+        );
+      }
+
+      return;
+    }
+
+    container.textContent =
+      'Loading your cart...';
+
+    const products = await fetchProducts(
+      cart.map(item => item.id)
+    );
+
+    if (version !== renderVersion) return;
+
+    const byId = new Map(
+      products.map(p => [p.id, p])
+    );
 
     container.replaceChildren();
 
     let total = 0;
     let count = 0;
+    let allAvailable = true;
 
     for (const entry of cart) {
       const product = byId.get(entry.id);
-      const quantity = Math.max(
-        1,
-        Math.min(99, Math.floor(Number(entry.quantity) || 1))
-      );
+      const quantity = entry.quantity;
 
       const row = document.createElement('div');
       row.className = 'cart-item';
@@ -265,6 +424,7 @@ async function renderCart() {
       info.className = 'item-info';
 
       const name = document.createElement('h3');
+
       name.textContent = product
         ? product.name
         : 'Product no longer available';
@@ -272,53 +432,113 @@ async function renderCart() {
       info.appendChild(name);
 
       if (product) {
-        const price = document.createElement('p');
-        price.textContent = money(product.price_cents) + ' each';
+        const price =
+          document.createElement('p');
+
+        price.textContent =
+          money(product.price_cents) + ' each';
+
         info.appendChild(price);
 
-        const stock = Math.max(0, Number(product.inventory) || 0);
+        const stock = Math.max(
+          0,
+          Number(product.inventory) || 0
+        );
 
-        const stockText = document.createElement('p');
+        const stockText =
+          document.createElement('p');
+
         stockText.textContent = stock > 0
           ? stock + ' available'
           : 'Out of stock';
+
         info.appendChild(stockText);
 
-        if (stock > 0) {
-          const controls = document.createElement('div');
-          controls.className = 'quantity';
+        if (
+          stock < quantity ||
+          !Number.isSafeInteger(product.price_cents) ||
+          product.price_cents <= 0
+        ) {
+          allAvailable = false;
 
-          const minus = document.createElement('button');
-          minus.textContent = '−';
-          minus.setAttribute('aria-label', 'Decrease quantity');
-          minus.disabled = quantity <= 1;
-          minus.onclick = () => changeQuantity(entry.id, -1);
+          const warning =
+            document.createElement('p');
 
-          const number = document.createElement('span');
-          number.textContent = quantity;
+          warning.textContent =
+            'Please adjust or remove this item before checkout.';
 
-          const plus = document.createElement('button');
-          plus.textContent = '+';
-          plus.setAttribute('aria-label', 'Increase quantity');
-          plus.disabled = quantity >= Math.min(stock, 99);
-          plus.onclick = () => changeQuantity(entry.id, 1);
-
-          controls.append(minus, number, plus);
-          info.appendChild(controls);
-
-          const effectiveQuantity = Math.min(quantity, stock);
-          total += Number(product.price_cents) * effectiveQuantity;
-          count += effectiveQuantity;
+          info.appendChild(warning);
         }
+
+        const controls =
+          document.createElement('div');
+
+        controls.className = 'quantity';
+
+        const minus =
+          document.createElement('button');
+
+        minus.textContent = '−';
+
+        minus.setAttribute(
+          'aria-label',
+          'Decrease quantity'
+        );
+
+        minus.disabled =
+          locked || quantity <= 1;
+
+        minus.onclick = () =>
+          changeQuantity(entry.id, -1);
+
+        const number =
+          document.createElement('span');
+
+        number.textContent = quantity;
+
+        const plus =
+          document.createElement('button');
+
+        plus.textContent = '+';
+
+        plus.setAttribute(
+          'aria-label',
+          'Increase quantity'
+        );
+
+        plus.disabled =
+          locked ||
+          quantity >= Math.min(stock, 99);
+
+        plus.onclick = () =>
+          changeQuantity(entry.id, 1);
+
+        controls.append(
+          minus,
+          number,
+          plus
+        );
+
+        info.appendChild(controls);
+
+        total +=
+          Number(product.price_cents) * quantity;
+
+        count += quantity;
+
+      } else {
+        allAvailable = false;
       }
 
-      const remove = document.createElement('button');
+      const remove =
+        document.createElement('button');
+
       remove.textContent = 'Remove';
       remove.className = 'remove';
-      remove.onclick = () => {
-        saveCart(getCart().filter(x => x.id !== entry.id));
-        renderCart();
-      };
+      remove.disabled = locked;
+
+      remove.onclick = () =>
+        removeItem(entry.id);
 
       info.appendChild(remove);
       row.appendChild(info);
@@ -326,72 +546,318 @@ async function renderCart() {
     }
 
     totalEl.textContent = money(total);
-    countEl.textContent = count + (count === 1 ? ' item' : ' items');
-document.getElementById('checkoutBtn').disabled = count === 0;
+
+    countEl.textContent =
+      count + (count === 1 ? ' item' : ' items');
+
+    renderedFingerprint =
+      JSON.stringify(cart);
+
+    const matchesSaved =
+      !saved ||
+      saved.fingerprint === renderedFingerprint;
+
+    cartReady =
+      allAvailable &&
+      count > 0 &&
+      Number.isSafeInteger(total) &&
+      total >= 50 &&
+      matchesSaved;
+
+    button.disabled =
+      checkoutInProgress || !cartReady;
+
+    button.textContent = saved
+      ? 'Resume Secure Checkout'
+      : 'Secure Checkout';
+
+    if (!matchesSaved) {
+      showNotice(
+        'An existing checkout must be resolved before changing your order.'
+      );
+
+    } else if (saved) {
+      showNotice(
+        'You have an existing checkout. Do not start a duplicate purchase.'
+      );
+
+    } else if (!allAvailable) {
+      showNotice(
+        'Some items are unavailable. Please update your cart.'
+      );
+
+    } else {
+      showNotice(
+        'Checkout is currently in test mode. No real payments will be collected.'
+      );
+    }
+
   } catch (error) {
+    if (version !== renderVersion) return;
+
     container.textContent =
-      'Could not load your cart. Please refresh and try again.';
+      'Could not load your cart. Please refresh or contact support.';
+
+    button.disabled = true;
     console.error(error);
   }
 }
 
-function changeQuantity(id, delta) {
-  const cart = getCart();
-
-  const item = cart.find(x => x.id === id);
-  if (!item) return;
-
-  item.quantity = Math.max(
-    1,
-    Math.min(99, Number(item.quantity || 1) + delta)
-  );
-
-  saveCart(cart);
-  renderCart();
-}
-
-async function startCheckout() {
-  const button = document.getElementById('checkoutBtn');
-  button.disabled = true;
-  button.textContent = 'Opening secure checkout...';
-
+async function editCart(update) {
   try {
-    const cart = getCart();
-    if (!cart.length) throw new Error('Your cart is empty.');
+    if (!navigator.locks) {
+      throw new Error(
+        'Please use a supported browser.'
+      );
+    }
 
-    const response = await fetch(
-      SUPABASE_URL + '/functions/v1/create-checkout',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': SUPABASE_KEY
-        },
-        body: JSON.stringify({
-          items: cart.map(item => ({
-            id: item.id,
-            quantity: Number(item.quantity)
-          }))
-        })
+    await navigator.locks.request(
+      'geaux-trendy-checkout',
+      async () => {
+        if (
+          checkoutInProgress ||
+          hasSavedCheckout()
+        ) {
+          throw new Error(
+            'Your existing checkout must be resolved first.'
+          );
+        }
+
+        const cart = normalizeCart(getCart());
+
+        saveCart(update(cart));
       }
     );
 
-    if (!response.ok) {
-      throw new Error('Unable to start checkout.');
-    }
+    await renderCart();
 
-    const data = await response.json();
-    if (!data.url) throw new Error('No payment link returned.');
-
-    window.location.href = data.url;
   } catch (error) {
-    alert(error.message);
-    button.textContent = 'Secure Checkout';
-    button.disabled = false;
+    showNotice(error.message);
   }
 }
 
-renderCart();
+function changeQuantity(id, delta) {
+  return editCart(cart => {
+    const item = cart.find(x => x.id === id);
+
+    if (item) {
+      item.quantity = Math.max(
+        1,
+        Math.min(99, item.quantity + delta)
+      );
+    }
+
+    return cart;
+  });
+}
+
+function removeItem(id) {
+  return editCart(cart =>
+    cart.filter(item => item.id !== id)
+  );
+}
+
+async function startCheckout() {
+  if (checkoutInProgress || !cartReady) {
+    return;
+  }
+
+  checkoutInProgress = true;
+
+  const button =
+    document.getElementById('checkoutBtn');
+
+  button.disabled = true;
+  button.textContent =
+    'Opening secure checkout...';
+
+  document.querySelectorAll(
+    '#cartItems button'
+  ).forEach(control => {
+    control.disabled = true;
+  });
+
+  try {
+    if (
+      !navigator.locks ||
+      !crypto.randomUUID
+    ) {
+      throw new Error(
+        'Please use a supported browser.'
+      );
+    }
+
+    await navigator.locks.request(
+      'geaux-trendy-checkout',
+      async () => {
+
+        const items = normalizeCart(getCart());
+
+        if (!items.length) {
+          throw new Error('Your cart is empty.');
+        }
+
+        const fingerprint =
+          JSON.stringify(items);
+
+        if (
+          fingerprint !== renderedFingerprint
+        ) {
+          throw new Error(
+            'Your cart changed. Please review it again.'
+          );
+        }
+
+        let saved = getSavedCheckout();
+
+        if (saved) {
+          if (
+            saved.fingerprint !== fingerprint
+          ) {
+            throw new Error(
+              'An existing checkout requires confirmation.'
+            );
+          }
+
+        } else {
+          saved = {
+            request_id: crypto.randomUUID(),
+            fingerprint
+          };
+
+          localStorage.setItem(
+            CHECKOUT_REQUEST_KEY,
+            JSON.stringify(saved)
+          );
+        }
+
+        const controller =
+          new AbortController();
+
+        const timeout = setTimeout(
+          () => controller.abort(),
+          30000
+        );
+
+        let response;
+
+        try {
+          response = await fetch(
+            SUPABASE_URL +
+              '/functions/v1/create-checkout',
+            {
+              method: 'POST',
+
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: SUPABASE_KEY
+              },
+
+              body: JSON.stringify({
+                request_id: saved.request_id,
+                items
+              }),
+
+              signal: controller.signal,
+              cache: 'no-store'
+            }
+          );
+
+        } finally {
+          clearTimeout(timeout);
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            'Checkout unavailable. Please do not start a duplicate checkout.'
+          );
+        }
+
+        const data = await response.json();
+
+        if (typeof data.url !== 'string') {
+          throw new Error(
+            'No payment link returned.'
+          );
+        }
+
+        const url = new URL(data.url);
+
+        if (
+          url.protocol !== 'https:' ||
+          url.hostname !== 'checkout.stripe.com' ||
+          url.username ||
+          url.password
+        ) {
+          throw new Error(
+            'Invalid checkout link.'
+          );
+        }
+
+        window.location.href = url.href;
+      }
+    );
+
+  } catch (error) {
+    checkoutInProgress = false;
+
+    await renderCart();
+
+    showNotice(
+      error.name === 'AbortError'
+        ? 'Checkout confirmation timed out. Your request has been preserved.'
+        : error.message
+    );
+  }
+}
+
+async function initializeCart() {
+  await renderCart();
+
+  const params =
+    new URLSearchParams(window.location.search);
+
+  const payment = params.get('payment');
+
+  if (payment === 'success') {
+    document.getElementById(
+      'checkoutBtn'
+    ).disabled = true;
+
+    cartReady = false;
+
+    showNotice(
+      'Returned from Stripe. Your payment requires confirmation. Please do not submit another payment.'
+    );
+
+  } else if (payment === 'cancelled') {
+    showNotice(
+      'You returned from checkout. Your existing checkout request has been preserved.'
+    );
+  }
+}
+
+window.addEventListener('storage', event => {
+  if (
+    event.key === CART_KEY ||
+    event.key === CHECKOUT_REQUEST_KEY ||
+    event.key === null
+  ) {
+    if (!checkoutInProgress) {
+      initializeCart();
+    }
+  }
+});
+
+window.addEventListener('pageshow', event => {
+  if (event.persisted) {
+    checkoutInProgress = false;
+    initializeCart();
+  }
+});
+
+initializeCart();
 </script>
+
 </body>
 </html>
