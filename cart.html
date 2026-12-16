@@ -811,31 +811,180 @@ async function startCheckout() {
   }
 }
 
+
 async function initializeCart() {
-  await renderCart();
+  const button =
+    document.getElementById('checkoutBtn');
 
-  const params =
-    new URLSearchParams(window.location.search);
+  button.disabled = true;
+  cartReady = false;
 
-  const payment = params.get('payment');
+  let confirmationMessage = '';
 
-  if (payment === 'success') {
-    document.getElementById(
-      'checkoutBtn'
-    ).disabled = true;
+  try {
+    if (hasSavedCheckout()) {
 
+      if (!navigator.locks) {
+        throw new Error(
+          'Please use a supported browser.'
+        );
+      }
+
+      showNotice(
+        'Checking your existing checkout...'
+      );
+
+      await navigator.locks.request(
+        'geaux-trendy-checkout',
+        async () => {
+
+          const saved = getSavedCheckout();
+
+          if (!saved) return;
+
+          const controller =
+            new AbortController();
+
+          const timeout = setTimeout(
+            () => controller.abort(),
+            15000
+          );
+
+          let result;
+
+          try {
+            const response = await fetch(
+              SUPABASE_URL +
+                '/functions/v1/checkout-status',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  apikey: SUPABASE_KEY
+                },
+                body: JSON.stringify({
+                  request_id: saved.request_id
+                }),
+                signal: controller.signal,
+                cache: 'no-store'
+              }
+            );
+
+            if (!response.ok) {
+              throw new Error(
+                'Checkout confirmation unavailable.'
+              );
+            }
+
+            result = await response.json();
+
+          } finally {
+            clearTimeout(timeout);
+          }
+
+          if (
+            result.status === 'paid' &&
+            result.reset_allowed === true
+          ) {
+
+            const currentCart =
+              normalizeCart(getCart());
+
+            if (
+              JSON.stringify(currentCart) !==
+              saved.fingerprint
+            ) {
+              throw new Error(
+                'Payment confirmed, but your cart changed. Please contact support.'
+              );
+            }
+
+            localStorage.setItem(
+              CART_KEY,
+              JSON.stringify([])
+            );
+
+            localStorage.removeItem(
+              CHECKOUT_REQUEST_KEY
+            );
+
+            confirmationMessage =
+              'Thank you for shopping with Geaux Trendy! Your payment has been confirmed.';
+
+          } else if (
+            result.status === 'expired' &&
+            result.reset_allowed === true
+          ) {
+
+            localStorage.removeItem(
+              CHECKOUT_REQUEST_KEY
+            );
+
+            confirmationMessage =
+              'Your previous checkout expired without payment. You may safely check out again.';
+
+          } else {
+
+            confirmationMessage =
+              'Your existing checkout is awaiting confirmation. Please do not start a duplicate purchase.';
+
+          }
+
+          if (
+            result.reset_allowed === true &&
+            (
+              result.status === 'paid' ||
+              result.status === 'expired'
+            )
+          ) {
+            const cleanUrl =
+              new URL(window.location.href);
+
+            cleanUrl.searchParams.delete('payment');
+            cleanUrl.searchParams.delete('session_id');
+
+            history.replaceState(
+              null,
+              '',
+              cleanUrl.href
+            );
+          }
+        }
+      );
+    }
+
+    await renderCart();
+
+    const params =
+      new URLSearchParams(window.location.search);
+
+    if (params.get('payment') === 'success') {
+
+      button.disabled = true;
+      cartReady = false;
+
+      confirmationMessage =
+        'Payment confirmation is pending. Please refresh this page shortly.';
+
+    }
+
+    if (confirmationMessage) {
+      showNotice(confirmationMessage);
+    }
+
+  } catch (error) {
+
+    await renderCart();
+
+    button.disabled = true;
     cartReady = false;
 
     showNotice(
-      'Returned from Stripe. Your payment requires confirmation. Please do not submit another payment.'
-    );
-
-  } else if (payment === 'cancelled') {
-    showNotice(
-      'You returned from checkout. Your existing checkout request has been preserved.'
+      'Checkout could not be confirmed. Please refresh or contact support before submitting another payment.'
     );
   }
 }
+
 
 window.addEventListener('storage', event => {
   if (
