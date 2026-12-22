@@ -47,6 +47,10 @@
       </div>
     </div>
 
+    <label for="shipping">Shipping per item (USD)</label>
+    <input id="shipping" type="number" min="0" max="100000" step="0.01" value="0.00" required>
+    <p class="muted">Enter 0.00 for free shipping. Shipping is charged per item and will apply once shipping checkout is enabled.</p>
+
     <label for="category">Category</label>
     <input id="category" maxlength="100"
            placeholder="Wreaths, Jewelry, Home Decor…">
@@ -176,10 +180,10 @@ await loadProducts();
 await loadMembership();
 }
 async function loadProducts(){
- const {data,error}=await db.from('products').select('id,name,description,price_cents,inventory,image_url,category,is_active').eq('shop_id',shop.id).order('name');
+ const {data,error}=await db.from('products').select('id,name,description,price_cents,shipping_cents,inventory,image_url,category,is_active').eq('shop_id',shop.id).order('name');
  if(error){status('Could not load products: '+error.message,true);return}
  items=data||[];productsEl.replaceChildren();if(!items.length){productsEl.textContent='No products yet. Add your first handmade item above.';return}
- for(const item of items){const wrap=document.createElement('div');wrap.className='product';const heading=document.createElement('strong');heading.textContent=item.name;const info=document.createElement('p');info.className='muted';info.textContent=`$${dollars(item.price_cents)} · ${item.inventory} in stock · ${item.is_active?'Active':'Draft'}`;const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit';edit.addEventListener('click',()=>editItem(item.id));const remove=document.createElement('button');remove.className='secondary';remove.textContent='Delete';remove.style.marginLeft='8px';remove.addEventListener('click',()=>deleteItem(item.id));
+ for(const item of items){const wrap=document.createElement('div');wrap.className='product';const heading=document.createElement('strong');heading.textContent=item.name;const info=document.createElement('p');info.className='muted';info.textContent=`$${dollars(item.price_cents)} · ${item.shipping_cents === 0 ? "Free shipping" : "$" + dollars(item.shipping_cents) + " shipping per item"} · ${item.inventory} in stock · ${item.is_active?'Active':'Draft'}`;const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit';edit.addEventListener('click',()=>editItem(item.id));const remove=document.createElement('button');remove.className='secondary';remove.textContent='Delete';remove.style.marginLeft='8px';remove.addEventListener('click',()=>deleteItem(item.id));
 if (item.image_url) {
   const photo = document.createElement('img');
   photo.src = item.image_url;
@@ -263,7 +267,7 @@ productsEl.append(wrap);
 }
 
 }
-function editItem(id){const item=items.find(x=>x.id===id);if(!item)return;editingId=id;document.getElementById('formTitle').textContent='Edit product';for(const field of ['name','description','category'])document.getElementById(field).value=item[field]||'';document.getElementById('price').value=dollars(item.price_cents);document.getElementById('inventory').value=item.inventory;document.getElementById('imageUrl').value=item.image_url||'';document.getElementById('saveProduct').textContent='Save changes';document.getElementById('cancelEdit').classList.remove('hidden');form.scrollIntoView({behavior:'smooth'})}
+function editItem(id){const item=items.find(x=>x.id===id);if(!item)return;editingId=id;document.getElementById('formTitle').textContent='Edit product';for(const field of ['name','description','category'])document.getElementById(field).value=item[field]||'';document.getElementById('price').value=dollars(item.price_cents);document.getElementById('shipping').value=dollars(item.shipping_cents);document.getElementById('inventory').value=item.inventory;document.getElementById('imageUrl').value=item.image_url||'';document.getElementById('saveProduct').textContent='Save changes';document.getElementById('cancelEdit').classList.remove('hidden');form.scrollIntoView({behavior:'smooth'})}
 function resetForm(){editingId=null;form.reset();document.getElementById('inventory').value=1;document.getElementById('formTitle').textContent='Add a handmade product';document.getElementById('saveProduct').textContent='Save draft product';document.getElementById('cancelEdit').classList.add('hidden')}
 
 form.addEventListener('submit', async event => {
@@ -271,6 +275,12 @@ form.addEventListener('submit', async event => {
   if (!shop) return;
 
   const price = Number(document.getElementById('price').value);
+  const shippingInput = document.getElementById('shipping').value;
+  const shipping = Number(shippingInput);
+  if (shippingInput.trim() === '' || !Number.isFinite(shipping) || shipping < 0 || shipping > 100000 || !Number.isSafeInteger(cents(shipping)) || Math.abs(shipping * 100 - cents(shipping)) > 0.000001) {
+    status('Enter a valid shipping price, or 0.00 for free shipping.', true);
+    return;
+  }
   const inventory = Number(document.getElementById('inventory').value);
   const photoInput = document.getElementById('productPhoto');
   const photo = photoInput.files[0];
@@ -328,6 +338,7 @@ form.addEventListener('submit', async event => {
       name: document.getElementById('name').value.trim(),
       description: document.getElementById('description').value.trim(),
       price_cents: cents(price),
+      shipping_cents: cents(shipping),
       inventory: inventory,
       category: document.getElementById('category').value.trim(),
       image_url: imageUrl
