@@ -157,7 +157,10 @@ footer {
 
   <div class="summary">
     <p id="itemCount">0 items</p>
-    <p class="total" id="cartTotal">$0.00</p>
+    <p>Merchandise subtotal: <strong id="cartSubtotal">$0.00</strong></p>
+    <p>Estimated shipping: <strong id="cartShipping">$0.00</strong></p>
+    <p class="total">Estimated total: <span id="cartTotal">$0.00</span></p>
+    <p id="shippingNote">Shipping preview only — shipping is not yet charged in test checkout. Sales tax is not included.</p>
 
     <button
       id="checkoutBtn"
@@ -323,7 +326,7 @@ async function fetchProducts(ids) {
 
   const url = SUPABASE_URL +
     '/rest/v1/products?select=id,name,price_cents,' +
-    'image_url,inventory,is_active' +
+    'image_url,inventory,is_active,shipping_cents' +
     '&id=in.(' + encodeURIComponent(filter) + ')' +
     '&is_active=eq.true';
 
@@ -364,6 +367,10 @@ async function renderCart() {
 
   container.replaceChildren();
 
+  const subtotalEl = document.getElementById('cartSubtotal');
+  const shippingEl = document.getElementById('cartShipping');
+  subtotalEl.textContent = money(0);
+  shippingEl.textContent = money(0);
   totalEl.textContent = money(0);
   countEl.textContent = '0 items';
 
@@ -403,6 +410,7 @@ async function renderCart() {
     container.replaceChildren();
 
     let total = 0;
+    let shipping = 0;
     let count = 0;
     let allAvailable = true;
 
@@ -439,6 +447,13 @@ async function renderCart() {
           money(product.price_cents) + ' each';
 
         info.appendChild(price);
+        const shippingValid = Number.isSafeInteger(product.shipping_cents) &&
+          product.shipping_cents >= 0;
+        const shippingText = document.createElement('p');
+        shippingText.textContent = !shippingValid ? 'Shipping unavailable' :
+          product.shipping_cents === 0 ? 'Free shipping' :
+          money(product.shipping_cents) + ' shipping per item';
+        info.appendChild(shippingText);
 
         const stock = Math.max(
           0,
@@ -457,7 +472,8 @@ async function renderCart() {
         if (
           stock < quantity ||
           !Number.isSafeInteger(product.price_cents) ||
-          product.price_cents <= 0
+          product.price_cents < 50 ||
+          !shippingValid
         ) {
           allAvailable = false;
 
@@ -521,8 +537,10 @@ async function renderCart() {
 
         info.appendChild(controls);
 
-        total +=
-          Number(product.price_cents) * quantity;
+        if (Number.isSafeInteger(product.price_cents) && product.price_cents >= 50 && shippingValid) {
+          total += product.price_cents * quantity;
+          shipping += product.shipping_cents * quantity;
+        }
 
         count += quantity;
 
@@ -545,7 +563,11 @@ async function renderCart() {
       container.appendChild(row);
     }
 
-    totalEl.textContent = money(total);
+    const validTotals = allAvailable && Number.isSafeInteger(total) &&
+      Number.isSafeInteger(shipping) && Number.isSafeInteger(total + shipping);
+    subtotalEl.textContent = validTotals ? money(total) : 'Unavailable';
+    shippingEl.textContent = validTotals ? money(shipping) : 'Unavailable';
+    totalEl.textContent = validTotals ? money(total + shipping) : 'Unavailable';
 
     countEl.textContent =
       count + (count === 1 ? ' item' : ' items');
@@ -560,7 +582,7 @@ async function renderCart() {
     cartReady =
       allAvailable &&
       count > 0 &&
-      Number.isSafeInteger(total) &&
+      validTotals &&
       total >= 50 &&
       matchesSaved;
 
@@ -578,7 +600,7 @@ async function renderCart() {
 
     } else if (saved) {
       showNotice(
-        'You have an existing checkout. Do not start a duplicate purchase.'
+        'You have an existing checkout. Displayed estimates may differ from your saved Stripe checkout. Do not start a duplicate purchase.'
       );
 
     } else if (!allAvailable) {
@@ -588,7 +610,7 @@ async function renderCart() {
 
     } else {
       showNotice(
-        'Checkout is currently in test mode. No real payments will be collected.'
+        'Test mode: shipping is displayed for preview only. No real payments will be collected.'
       );
     }
 
@@ -598,6 +620,7 @@ async function renderCart() {
     container.textContent =
       'Could not load your cart. Please refresh or contact support.';
 
+    subtotalEl.textContent = shippingEl.textContent = totalEl.textContent = 'Unavailable';
     button.disabled = true;
     console.error(error);
   }
